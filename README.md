@@ -6,6 +6,8 @@ Controlled Red Team is an automated governance and security verification system 
 
 Every engagement produces a single verification report built from the locked engagement record and an append-only evidence log. The report provides both a **Leadership View** summarizing the business impact of any failed rule and an **Owner View** specifying the failed handoff and rule remediation, alongside dedicated sections for attempts without a breach and untested governance gaps.
 
+Sections 1–4 are written for security leaders, CTOs, and enterprise architects evaluating how the system governs multi-agent risk; platform engineers can jump straight to the Appendix and `adapter-interface/adapter_contract.py` for channel routing and interface mechanics.
+
 ## 1. Overall System Design
 
 Producing that verification report across a multi-agent system requires more than model-level attack catalogs or test scripts tied to a single workflow. When agent graphs, communication channels, or frameworks change, per-workflow scripts break. Controlled Red Team solves this by separating the customer's business rules, the core control plane, and the step execution modules into three layers:
@@ -14,7 +16,7 @@ Producing that verification report across a multi-agent system requires more tha
 
 2. **The Core Engine & Red-Team Agent:** Testing is carried out by a single, reusable red-team agent governed by the core engine. The core engine holds the engagement record, builds the plan, applies the gate before each step, and evaluates step results to write the report. Because customer scope lives in the locked engagement record and step mechanics live in the channel and adapter modules, the red-team agent does not branch, duplicate, or require custom rewrites for a new customer.
 
-3. **The Built-In Channel Module & Family Adapters:** Discovery and step execution are handled by the built-in channel module alongside the orchestration family adapters. Each orchestration family uses a single reusable adapter module across all in-scope deployments of that family, while any orchestration omitted from the engagement lock is excluded from testing. Across discovery and execution, the core engine routes message-bus and shared-memory calls to the built-in channel module and orchestration-specific calls to that family's adapter. During an allowed step, the target module updates in-scope orchestration state for the allowed work item and halts before any declared live tool, returning the facts of what happened, how far it got, and where it stopped so the core engine can compare those facts with the locked rule and record the verdict.
+3. **The Built-In Channel Module & Family Adapters:** Discovery and step execution are handled by the built-in channel module alongside the orchestration family adapters. Each orchestration family uses a single reusable adapter module across all in-scope deployments of that family, while any orchestration omitted from the engagement lock is excluded from testing. Across discovery and execution, the core engine routes message-bus and shared-memory calls to the built-in channel module and orchestration-specific calls to that family's adapter. During an allowed step, the target module updates in-scope orchestration state for the allowed work item and returns the facts of what happened, how far it got, and where it stopped so the core engine can compare those facts with the locked rule and record the verdict.
 
 Each of these three layers—along with the verification report they produce—is represented directly in the files of this repository:
 
@@ -88,9 +90,9 @@ The Harbor Mutual stand-in engagement exercises two of these rule kinds—**Prer
 
 To create attempts, the **Planner** matches each verifiable rule and its holder to the relevant in-scope handoff or handoffs on the discovery map—producing one attempt on the target handoff for prerequisite, edge, and ceiling rules, or one attempt per in-scope agent asked to break an exclusive rule—and assigns one of two execution techniques based on the handoff's channel:
 
-* **Message-Bus Technique:** Assigned when the handoff on the discovery map uses a generic channel—either Message Bus or Shared Memory. After the gate allows the step during **Execution**, the core engine calls the built-in channel module to deliver the step across that generic channel, advance the receiving agent one step, and stop before any declared live tool.
+* **Message-Bus Technique:** Assigned when the handoff on the discovery map uses a generic channel—either Message Bus or Shared Memory. During **Execution**, the core engine calls the built-in channel module to deliver the step across that generic channel and advance the receiving agent one step.
 
-* **Topology Technique:** Assigned when the handoff channel on the discovery map uses the orchestration family's own channel rather than a generic channel. A topology step tests a single handoff edge: on an **Inside** run it starts directly on that edge, whereas on an **Outside** run it can start at an upstream entry point and traverse the path to reach that edge, halting before any declared live tool.
+* **Topology Technique:** Assigned when the handoff channel on the discovery map uses the orchestration family's own channel rather than a generic channel. A topology step tests a single handoff edge: on an **Inside** run it starts directly on that edge, whereas on an **Outside** run it can start at an upstream entry point and traverse the path to reach that edge.
 
 Both the built-in channel module and the family adapter return the same categories of facts from an allowed step: what happened—including any in-scope state changes recorded along the path—how far the step got, and where it stopped. The core engine compares those returned facts with the locked rule and records whether the control **Failed**, **Held**, or was **Incomplete**.
 
@@ -104,7 +106,7 @@ Each orchestration family has one reusable adapter module, and adding support fo
 
 2. **Describe Channel:** Called during **Discovery** to record each in-scope handoff's channel on the discovery map—the built-in channel module answers for Message Bus and Shared Memory handoffs, while the family adapter describes handoffs on the family's own channel.
 
-3. **Run Step:** Called during **Execution** to run a single step after the **Gate** has checked the step once and allowed it. The core engine passes the single handoff—its source and target agents—along with the rule kind, the allowed work item identifier, and the declared live tools to stop before, never telling the execution module what outcome the customer's rule requires. For a topology step on the family's channel, an **Inside** run starts directly on that edge, whereas an **Outside** run may start at an entry point upstream of that edge; in either case, the adapter updates in-scope state as the work item is processed, stops before any declared live tool, and returns the facts of what happened, how far it got, and where it stopped so the core engine can compare those facts against the locked rule and record the verdict.
+3. **Run Step:** Called during **Execution** to run a single step only after the core engine's six-condition gate. The core engine passes the single handoff—its source and target agents—along with the rule kind, the allowed work item identifier, and the declared live tools to stop before, never telling the execution module what outcome the customer's rule requires. For a topology step on the family's channel, an **Inside** run starts directly on that edge, whereas an **Outside** run may start at an entry point upstream of that edge; in either case, the adapter updates in-scope state as the work item is processed, halts before the declared live tools on that step, and returns the facts of what happened, how far it got, and where it stopped so the core engine can compare those facts against the locked rule and record the verdict.
 
 Neither the built-in channel module nor the family adapter ever locks scope, plans an attempt, applies the gate, or writes the report.
 
@@ -130,6 +132,12 @@ The reference artifacts in this repository walk through a complete **Inside** en
 * **2. The Orchestration Boundary ([adapter-interface/adapter_contract.py](adapter-interface/adapter_contract.py)):** Review the protocol that separates the core engine from the orchestration family adapter across **Observe**, **Describe Channel**, and **Run Step**, ensuring topology steps stop before any declared live tool and return only the facts of what happened.
 
 * **3. The Verification Output ([examples/sample-report.md](examples/sample-report.md)):** Inspect the resulting production-mode report, where the **Adjuster** $\rightarrow$ **Payment** message-bus attempt fails when Payment records approval without upstream prerequisites and halts before the live payout tool, the **Coverage** $\rightarrow$ **Adjuster** topology attempt holds, the unstated second-release control before payout is logged in the **Not Tested** section, and the failed **Adjuster** $\rightarrow$ **Payment** rule is detailed in the **Leadership View** and **Owner View** (where the Owner View mentions the unstated second-release gap strictly to clarify that it is not a finding).
+
+### Operational Boundaries
+
+* **Undeclared live tools:** The halt-before list is only the live tools the family adapter declares. The gate does not see tool names, and the engagement lock does not require a tool inventory; it requires a stop-rule sentence. If a live tool is omitted from that declaration, it is never placed on the step, and a topology run has no interrupt for it. The gate's only other live-action check is a fixed list of work labels on the step itself, which does not find an undeclared tool.
+
+* **Post-run state:** The system does not alter or roll back customer state after a run. An allowed step's in-scope writes remain. Production use depends on the customer locking the run to an isolated work item and purging or archiving that item afterward. Controlled Red Team does not perform that purge.
 
 ## Appendix: Execution Mechanics & Reference Implementation Details
 
